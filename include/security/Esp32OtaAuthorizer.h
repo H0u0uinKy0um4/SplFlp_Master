@@ -7,7 +7,7 @@
 
 // Device-side authorizer backed by NVS. The pairing key is generated on the
 // first boot and printed only on the hardware USB serial port — never on MQTT
-// and never through the (removed) web console.
+// and never replayed through the web console.
 class Esp32OtaAuthorizer final : public OtaAuthorizer {
   public:
     void begin();

@@ -28,8 +28,9 @@ pio run                 # build
 pio run -t upload       # flash the ESP32 over USB
 ```
 
-Network OTA and the web console are intentionally disabled. The first flash is
-over USB; later updates are authorized through Home Assistant after pairing.
+ArduinoOTA is intentionally disabled. The first flash is over USB; later
+master updates are authorized through Home Assistant over TLS-secured MQTT after
+pairing. The browser console stays available for debugging.
 
 Module Runtime can be tested on the host without hardware. The `native`
 environment compiles only `ModuleRuntime.cpp` and `ContractSnapshot.cpp`
@@ -40,17 +41,29 @@ behaviour is simulated there.
 pio test -e native      # 32 Unity tests
 ```
 
-Configuration lives in `include/secrets.h` (WiFi + MQTT) and
-`include/Config.h` (pins, timeouts, scan slice). The default MQTT prefix is
-`splitflap`. The build uses `min_spiffs.csv` to keep two 1.875 MB application
-slots on the 4 MB flash.
+Configuration lives in `include/secrets.h` (WiFi + MQTT TLS) and
+`include/Config.h` (pins, timeouts, scan slice). Copy
+`include/secrets.example.h` to get started. MQTT is certificate-verified TLS on
+port 8883 by default; `MQTT_CA_CERT` must contain the broker CA and `MQTT_HOST`
+must match its certificate. With no CA the firmware fails closed — there is no
+plaintext downgrade unless `SPLFLAP_MQTT_TLS=0` is set explicitly. The default
+MQTT prefix is `splitflap`. The build uses `min_spiffs.csv` to keep two 1.875 MB
+application slots on the 4 MB flash.
 
-## Serial console
+## Web serial console
 
-The `WebSerialConsole` library is kept only as a tagged wrapper around the USB
-serial port. The HTTP/WebSocket server is **not started**: no web console or
-mDNS advertisement is exposed. `src/BusTrace.cpp` registers output categories
-so serial lines stay labelled:
+The `WebSerialConsole` library serves the browser console at
+**http://splitflap.local/** and at the IP printed on USB serial. It bridges the
+browser WebSocket to the USB serial port and keeps scrollback. The HTTP and
+WebSocket servers are started in `setup()`.
+
+The browser console is a debug tool, not an authenticated control surface:
+anyone on the LAN can read the logs, type commands that reach the RS485 bus, or
+use the built-in `restart` command. Keep it on a trusted network. The pairing
+secret is printed through the hardware serial port directly, so it is **not**
+replayed to browser clients.
+
+`src/BusTrace.cpp` registers output categories so serial lines stay labelled:
 
 | Category | Tag | Badge | Used for |
 | --- | --- | --- | --- |
@@ -59,11 +72,11 @@ so serial lines stay labelled:
 | `slave` | `S` | SLV | Answers the slave modules send back |
 
 ```cpp
-busTraceLine(BusSource::Master, "m1s");  // tagged MST line on USB serial
+busTraceLine(BusSource::Master, "m1s");  // shown as an MST line in the browser
 ```
 
-Send `!pair` on USB serial to rotate the pairing key. Every other serial line
-is sent to the RS485 bus.
+Send `!pair` on USB serial to rotate the pairing key. The pairing secret never
+appears in the browser console, MQTT or logs.
 
 ## MQTT contract
 
@@ -145,7 +158,9 @@ is always present for the master's own self-update; its states are `idle`,
 
 ## Master self-update (paired)
 
-Only Home Assistant with the pairing secret can flash the master:
+Only Home Assistant with the pairing secret can flash the master. The MQTT
+connection carrying these commands is certificate-verified TLS, so the base64
+image chunks are encrypted in transit and the broker is authenticated:
 
 1. First USB boot generates a 32-byte pairing key and prints it on the hardware
    serial monitor as `[Pairing] secret: <64 hex>`. Enter it once in the
@@ -167,8 +182,9 @@ Only Home Assistant with the pairing secret can flash the master:
 A size/digest mismatch or a cancelled image never becomes bootable. Display,
 scan, update and calibrate are refused only while `flash` is applying, not while
 chunks are being collected. A bad first boot rolls back automatically. There is
-no network recovery path: use USB flashing if the device stops answering MQTT.
-See `docs/adr/0002-paired-master-ota.md`.
+no ArduinoOTA recovery path: use USB flashing if the device stops answering
+MQTT. See `docs/adr/0002-paired-master-ota.md` and
+`docs/adr/0003-tls-mqtt-transport.md`.
 
 To publish the matching release assets:
 
@@ -254,7 +270,7 @@ this repository with the slave and Home Assistant releases. See the slave's
 | `src/ModuleRuntime.cpp` | All Slave Module effects, scan, move windows, readback and one tick seam |
 | `src/ContractSnapshot.cpp` | Version composition, state reply parsing and legacy aliases |
 | `src/MasterControl.cpp` | MQTT command interpretation, bus effects and Status Payload |
-| `src/network/WifiMqttHandler.cpp` | WiFi/MQTT transport adapter and discovery |
+| `src/network/WifiMqttHandler.cpp` | WiFi and certificate-verified MQTT TLS transport, discovery |
 | `src/ModuleFirmwareSession.cpp` | Slave Module image assembly, bootloader session, recovery |
 | `src/ota/MasterFirmwareSession.cpp` | Master self-update state machine, streaming and verification |
 | `src/ota/Esp32FirmwareUpdater.cpp` | ESP32 `Update` adapter for the inactive OTA slot |

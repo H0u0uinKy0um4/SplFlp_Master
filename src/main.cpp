@@ -21,15 +21,19 @@ void setup() {
     beginWifi();
     // setupMqtt() calls masterControl.begin(), which initializes NVS pairing.
     setupMqtt();
+    // Debug console only; firmware updates stay on the paired MQTT channel.
+    WebSerial.beginWeb();
     moduleRuntime.begin();
 }
 
 void loop() {
+    // Serves the console page, pumps the WebSocket and bridges USB serial.
+    WebSerial.loop();
     handleMqtt();
 
-    // USB serial is the only local control path. Network OTA and the web
-    // console are deliberately not started: firmware updates must be
-    // authorized through the paired MQTT channel.
+    // USB serial and the browser console share this RX path. The pairing
+    // secret is printed directly to hardware serial, so it is not replayed to
+    // browser clients.
     if (Serial.available()) {
         String line = Serial.readStringUntil('\n');
         line.trim();

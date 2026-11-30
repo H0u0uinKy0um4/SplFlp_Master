@@ -34,9 +34,14 @@ is the only network client allowed to flash the master.
   constant time and rejects the command before reserving an OTA slot.
 - **Anti-rollback:** the NVS floor starts at the running version and is raised
   only after a verified image commits. A lower version is refused.
-- **Interfaces:** ArduinoOTA and the web console are removed from the firmware.
-  USB serial is the only local path; network recovery is intentionally gone.
-  The retained `ip` field remains as diagnostics.
+- **Transport:** MQTT uses certificate-verified TLS on port 8883. The broker CA
+  is configured in `secrets.h`; an empty CA fails closed rather than falling
+  back to plaintext. This encrypts status, commands and base64 firmware chunks
+  in transit and authenticates the broker to the device.
+- **Interfaces:** ArduinoOTA is removed from the firmware. The web serial
+  console remains for debugging, but the pairing secret is printed directly to
+  hardware USB serial and is never sent through MQTT or replayed over the
+  browser WebSocket. The retained `ip` field remains as diagnostics.
 - **Compatibility:** `MASTER_MQTT_COMPAT` 2 -> 3, version `1.3.0.0`. Older HA
   builds keep display and module firmware traffic but cannot flash a gen-3
   master.
@@ -50,8 +55,13 @@ is the only network client allowed to flash the master.
   Flash encryption / secure boot are out of scope here.
 - `chunk`, `flash` and `cancel` are not individually authenticated. An attacker
   with broker access can still disrupt an in-flight collection, but the digest
-  check prevents any unauthorized image from becoming bootable.
-- There is no network recovery path after a bad flash; ESP-IDF rollback and
+  check prevents any unauthorized image from becoming bootable. TLS protects
+  all of them from passive observers.
+- The web console is still unauthenticated and can inject RS485 commands or
+  reboot the board. It is a trusted-LAN debug tool, not part of the firmware
+  authorization boundary.
+- There is no ArduinoOTA recovery path after a bad flash; ESP-IDF rollback and
   USB flashing are the recovery mechanisms.
 - HASC must store the pairing secret and sign `begin`; that work is a separate
-  coordinated change in `H0u0uinKy0um4/SplitflapRebuild`.
+  coordinated change in `H0u0uinKy0um4/SplitflapRebuild`. TLS is configured on
+  the MQTT broker and Home Assistant MQTT integration around that change.

@@ -18,7 +18,8 @@
 //
 // `begin` is authorized with HMAC-SHA256 over the device challenge, version,
 // size and digest, using a per-device pairing key printed on USB serial at
-// first boot. No network OTA or web console is open on the running device.
+// first boot. ArduinoOTA is not open; the web console is debug-only and cannot
+// deliver firmware.
 // Chunks stream straight into the inactive OTA slot. The 4 MB board has only a
 // 128 KB data partition, so a ~1.45 MB staging file cannot fit. SHA-256 is
 // checked incrementally and again by the updater before it arms the boot

@@ -63,3 +63,7 @@ _Avoid_: OTA token, flashing password
 **OTA Challenge**:
 A random value published in `master_ota.challenge` and included in the HMAC that authorizes a master firmware `begin`. It changes on every boot, so a captured command cannot be replayed later.
 _Avoid_: nonce (unless qualified as the OTA challenge)
+
+**TLS Transport**:
+The certificate-verified MQTT connection between the master and the broker. It encrypts status, commands and firmware chunks; it is separate from the HMAC that authorizes a firmware `begin`.
+_Avoid_: encrypted MQTT, secure OTA (unless the channel is being named)

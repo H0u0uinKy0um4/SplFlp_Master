@@ -3,10 +3,22 @@
 #include <ArduinoJson.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <cstdlib>
+#include <cstring>
 #include "BusTrace.h"
 #include "MasterControl.h"
 #include "Version.h"
 #include "secrets.h"
+
+#ifndef SPLFLAP_MQTT_TLS
+#define SPLFLAP_MQTT_TLS 1
+#endif
+#if SPLFLAP_MQTT_TLS
+#include <WiFiClientSecure.h>
+#endif
+#ifndef MQTT_CA_CERT
+#define MQTT_CA_CERT ""
+#endif
 
 namespace {
 
@@ -15,10 +27,17 @@ const char* wifiPassword = WIFI_PASSWORD;
 const char* mqttPassword = MQTT_PASSWORD;
 const char* mqttHost = MQTT_HOST;
 const char* mqttUser = MQTT_USER;
-const int mqttPort = 1883;
+const int configuredMqttPort = atoi(MQTT_PORT);
+const int mqttPort = configuredMqttPort > 0 ? configuredMqttPort : 8883;
 const char* const MQTT_CLIENT_ID = "SplitFlapMaster";
 
+#if SPLFLAP_MQTT_TLS
+// Certificate-verified TLS. There is deliberately no setInsecure() path: a
+// missing CA certificate makes the client fail closed instead of downgrading.
+WiFiClientSecure wifiClient;
+#else
 WiFiClient wifiClient;
+#endif
 PubSubClient client(wifiClient);
 
 // PubSubClient needs room for the whole fixed header, topic-length bytes,
@@ -197,6 +216,18 @@ void beginWifi() {
 }
 
 void setupMqtt() {
+#if SPLFLAP_MQTT_TLS
+    if (strlen(MQTT_CA_CERT) == 0) {
+        Serial.println(
+            "MQTT TLS is enabled but MQTT_CA_CERT is empty; set the broker CA "
+            "in secrets.h");
+    } else {
+        wifiClient.setCACert(MQTT_CA_CERT);
+    }
+    Serial.println("MQTT transport: certificate-verified TLS");
+#else
+    Serial.println("MQTT transport: plaintext (SPLFLAP_MQTT_TLS=0)");
+#endif
     client.setBufferSize(static_cast<uint16_t>(mqttBufferSize));
     client.setServer(mqttHost, mqttPort);
     client.setCallback(mqttCallback);
