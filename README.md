@@ -59,9 +59,7 @@ WebSocket servers are started in `setup()`.
 
 The browser console is a debug tool, not an authenticated control surface:
 anyone on the LAN can read the logs, type commands that reach the RS485 bus, or
-use the built-in `restart` command. Keep it on a trusted network. The pairing
-secret is printed through the hardware serial port directly, so it is **not**
-replayed to browser clients.
+use the built-in `restart` command. Keep it on a trusted network.
 
 `src/BusTrace.cpp` registers output categories so serial lines stay labelled:
 
@@ -75,8 +73,17 @@ replayed to browser clients.
 busTraceLine(BusSource::Master, "m1s");  // shown as an MST line in the browser
 ```
 
-Send `!pair` on USB serial to rotate the pairing key. The pairing secret never
-appears in the browser console, MQTT or logs.
+Console commands:
+
+- `printsecret` prints the current pairing secret on USB serial and in the
+  browser console.
+- `!pair` rotates the pairing key and prints the new secret the same way.
+
+First boot prints the initial secret the same way: USB serial plus browser
+scrollback. The browser console is unauthenticated, so the initial secret,
+`printsecret` and `!pair` are all visible to LAN clients that can reach it;
+`!pair` is also a LAN-reachable DoS. Use the console only on a trusted network.
+The secret is never published to MQTT.
 
 ## MQTT contract
 
@@ -162,9 +169,10 @@ Only Home Assistant with the pairing secret can flash the master. The MQTT
 connection carrying these commands is certificate-verified TLS, so the base64
 image chunks are encrypted in transit and the broker is authenticated:
 
-1. First USB boot generates a 32-byte pairing key and prints it on the hardware
-   serial monitor as `[Pairing] secret: <64 hex>`. Enter it once in the
-   SplitFlap OS integration. `!pair` on USB serial rotates the key.
+1. First USB boot generates a 32-byte pairing key and prints it through the web
+   serial console as `[Pairing] secret: <64 hex>` — on USB serial and in browser
+   scrollback. Enter it once in the SplitFlap OS integration. `!pair` rotates
+   the key; `printsecret` shows it again.
 2. The master publishes a fresh `master_ota.challenge` in its retained status.
    Home Assistant signs `begin` as
    `HMAC-SHA256(key, "sf-master-ota-v3\n" + challenge + "\n" + version +

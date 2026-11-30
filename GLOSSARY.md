@@ -57,7 +57,7 @@ One self-update of the master application. It streams a **Firmware Image** into 
 _Avoid_: master updater, self-flash task
 
 **Pairing Key**:
-A 32-byte secret generated once on the master, stored in NVS and printed only on hardware USB serial. Home Assistant keeps the same secret in its integration configuration and uses it to authenticate firmware commands.
+A 32-byte secret generated once on the master, stored in NVS and printed through the web serial console: hardware USB serial plus browser scrollback on the trusted LAN. Home Assistant keeps the same secret in its integration configuration and uses it to authenticate firmware commands.
 _Avoid_: OTA token, flashing password
 
 **OTA Challenge**:

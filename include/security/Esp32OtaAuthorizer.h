@@ -6,14 +6,18 @@
 #include "security/OtaAuthorization.h"
 
 // Device-side authorizer backed by NVS. The pairing key is generated on the
-// first boot and printed only on the hardware USB serial port — never on MQTT
-// and never replayed through the web console.
+// first boot and printed through WebSerial: hardware USB serial plus the
+// browser console, which is deliberately treated as an unauthenticated
+// trusted-LAN debug tool.
 class Esp32OtaAuthorizer final : public OtaAuthorizer {
   public:
     void begin();
-    // Generate a new key and print it on hardware serial. Keeps the anti-
-    // rollback floor, so rotating the key cannot be used to flash an older app.
+    // Generate a new key and print it on hardware serial plus the web console.
+    // Keeps the anti-rollback floor, so rotating the key cannot be used to
+    // flash an older app.
     void rotate();
+    // Print the current key on hardware serial plus the web console.
+    void printSecret();
 
     bool authorizeBegin(JsonObject command, String& error) override;
     void recordAcceptedVersion(const char* version) override;
@@ -23,7 +27,6 @@ class Esp32OtaAuthorizer final : public OtaAuthorizer {
   private:
     void generateKey();
     void generateChallenge();
-    void printSecret();
     bool isHex(const String& text, int length) const;
 
     Preferences prefs_;

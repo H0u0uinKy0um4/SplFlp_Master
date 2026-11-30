@@ -19,10 +19,11 @@ void setup() {
     // Non-blocking WiFi start: the device still boots when the router is not
     // up yet, and associates later from handleMqtt().
     beginWifi();
+    // Start the console before pairing initialization so the first-boot secret
+    // is available both on USB serial and in browser scrollback.
+    WebSerial.beginWeb();
     // setupMqtt() calls masterControl.begin(), which initializes NVS pairing.
     setupMqtt();
-    // Debug console only; firmware updates stay on the paired MQTT channel.
-    WebSerial.beginWeb();
     moduleRuntime.begin();
 }
 
@@ -40,6 +41,8 @@ void loop() {
         if (line.length() > 0) {
             if (line == "!pair") {
                 esp32OtaAuthorizer.rotate();
+            } else if (line == "printsecret") {
+                esp32OtaAuthorizer.printSecret();
             } else {
                 rs485SendLine(line);
             }

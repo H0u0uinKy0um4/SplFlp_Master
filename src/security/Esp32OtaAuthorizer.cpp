@@ -35,15 +35,18 @@ void Esp32OtaAuthorizer::printSecret() {
     char hex[65];
     sf::bytesToHex(key_, sizeof(key_), hex);
 
-    // getHWSerial() bypasses the WebSerial remap: the secret must not appear in
-    // a browser console or any MQTT payload.
-    WebSerialDetail::getHWSerial().println();
-    WebSerialDetail::getHWSerial().println("[Pairing] SplitFlap master");
-    WebSerialDetail::getHWSerial().print("[Pairing] secret: ");
-    WebSerialDetail::getHWSerial().println(hex);
-    WebSerialDetail::getHWSerial().println(
+    // WebSerial writes to both the hardware UART and connected browsers, and
+    // keeps the lines in scrollback for consoles opened later.
+    WebSerial.println();
+    WebSerial.println("[Pairing] SplitFlap master");
+    WebSerial.print("[Pairing] secret: ");
+    WebSerial.println(hex);
+    WebSerial.println(
+        "[Pairing] WARNING: the browser console is unauthenticated. Do not "
+        "share this secret.");
+    WebSerial.println(
         "[Pairing] Enter this secret in the SplitFlap OS integration. Send "
-        "'!pair' on USB serial to rotate it.");
+        "'!pair' to rotate it.");
 }
 
 bool Esp32OtaAuthorizer::isHex(const String& text, int length) const {
