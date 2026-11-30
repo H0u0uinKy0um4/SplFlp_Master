@@ -264,5 +264,11 @@ int main(int argc, char** argv) {
     RUN_TEST(test_master_concurrent_begin_is_rejected);
     RUN_TEST(test_master_cancel_discards_collection);
     RUN_TEST(test_master_status_payload_is_always_complete);
+    RUN_TEST(test_master_hmac_known_vector);
+    RUN_TEST(test_master_auth_message_is_stable);
+    RUN_TEST(test_master_version_compare_rejects_rollback);
+    RUN_TEST(test_master_begin_without_authorization_does_not_touch_slot);
+    RUN_TEST(test_master_authorized_begin_applies_and_records_version);
+    RUN_TEST(test_master_status_payload_carries_pairing_fields);
     return UNITY_END();
 }

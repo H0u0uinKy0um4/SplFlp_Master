@@ -23,12 +23,13 @@
 // Bump together with FW_BUS_COMPAT (slave include/FirmwareVersion.h).
 #define MASTER_BUS_COMPAT 1
 
-// Bump together with MQTT_COMPAT (HA const.py). The coordinated change to 2
-// is tagged `mqtt-compat-2`; old HA builds keep display traffic and warn.
-#define MASTER_MQTT_COMPAT 2
+// Bump together with MQTT_COMPAT (HA const.py). Generation 3 adds the pairing
+// challenge and HMAC authorization on master_firmware begin; old HA builds keep
+// display traffic but cannot flash. Coordinated tag: `mqtt-compat-3`.
+#define MASTER_MQTT_COMPAT 3
 
 // Bump for every master release; independent of the slave and HA releases.
-// Reset to 0.0 for the MQTT compat 2 generation.
+// Reset to 0.0 for the MQTT compat 3 generation.
 #define MASTER_RELEASE "0.0"
 
 #define MASTER_VERSION SF_STRINGIFY(MASTER_BUS_COMPAT) "." \

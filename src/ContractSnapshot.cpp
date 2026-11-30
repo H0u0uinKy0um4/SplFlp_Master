@@ -96,9 +96,13 @@ void applyMasterFirmwareStatus(JsonObject status,
     masterOta["target_version"] =
         session.targetVersion != nullptr ? session.targetVersion : "";
     masterOta["error"] = session.error != nullptr ? session.error : "";
+    masterOta["challenge"] =
+        session.challenge != nullptr ? session.challenge : "";
+    masterOta["paired"] = session.paired;
 }
 
 void applyMasterIp(JsonObject status, const char* ip) {
-    // Additive field for ArduinoOTA recovery; empty until WiFi associates.
+    // Additive diagnostic field; empty until WiFi associates. Network OTA is
+    // disabled, so this is no longer a recovery address.
     status["ip"] = ip != nullptr ? ip : "";
 }

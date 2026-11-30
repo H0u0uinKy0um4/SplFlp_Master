@@ -31,4 +31,5 @@ collection discards the partial write without touching the running slot.
 - Cancel is effective while collecting; once `flash` has started, the device is
   committed until the updater finishes or the chip resets.
 - ESP-IDF application rollback (enabled in the framework sdkconfig) handles a
-  bad first boot. ArduinoOTA on port 3232 remains the manual recovery path.
+  bad first boot. ArduinoOTA used to be the manual recovery path; ADR-0002
+  removes it and pairs firmware commands instead.

@@ -123,7 +123,7 @@ bool ensureWifi() {
             WiFi.setTxPower(WIFI_POWER_15dBm);
             Serial.print("WiFi connected! IP address: ");
             Serial.println(WiFi.localIP());
-            // Additive status field: ArduinoOTA recovery needs the address.
+            // Additive status field: diagnostic address only (no network OTA).
             masterControl.setLocalIp(WiFi.localIP().toString());
             masterControl.publishStatus();
         }

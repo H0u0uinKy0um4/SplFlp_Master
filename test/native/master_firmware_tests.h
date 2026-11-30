@@ -15,6 +15,8 @@
 #include "ota/FirmwareUpdater.h"
 #include "ota/MasterFirmwareSession.h"
 #include "ota/Sha256.h"
+#include "security/HmacSha256.h"
+#include "security/OtaAuthorization.h"
 
 namespace {
 
@@ -104,6 +106,38 @@ void configured(MasterFirmwareSession& session, FakeUpdater& updater) {
     session.setNotifier(nullptr);
     session.setReboot(countReboot);
     session.setLogger(nullptr);
+}
+
+class FakeAuthorizer final : public OtaAuthorizer {
+  public:
+    bool authorizeBegin(JsonObject, String& error) override {
+        calls++;
+        if (accept) return true;
+        error = "authorization denied";
+        return false;
+    }
+    void recordAcceptedVersion(const char* version) override {
+        acceptedVersion = version;
+    }
+    const char* challenge() const override { return "0123456789abcdef0123456789abcdef"; }
+    bool paired() const override { return accept; }
+
+    bool accept = true;
+    int calls = 0;
+    std::string acceptedVersion;
+};
+
+JsonDocument beginCommand(const char* version, const char* digest,
+                          uint32_t size) {
+    JsonDocument doc;
+    JsonObject command = doc.to<JsonObject>();
+    command["action"] = "begin";
+    command["version"] = version;
+    command["sha256"] = digest;
+    command["size"] = size;
+    command["challenge"] = "0123456789abcdef0123456789abcdef";
+    command["auth"] = std::string(64, '0').c_str();
+    return doc;
 }
 
 }  // namespace
@@ -275,8 +309,109 @@ inline void test_master_status_payload_is_always_complete() {
     TEST_ASSERT_EQUAL_INT(42, doc["master_ota"]["progress"]);
     TEST_ASSERT_EQUAL_UINT(84, doc["master_ota"]["received"]);
     TEST_ASSERT_EQUAL_UINT(200, doc["master_ota"]["size"]);
-    TEST_ASSERT_EQUAL_STRING("1.2.0.0", doc["master_ota"]["version"]);
+    TEST_ASSERT_EQUAL_STRING("1.3.0.0", doc["master_ota"]["version"]);
     TEST_ASSERT_EQUAL_STRING("1.2.0.0", doc["master_ota"]["target_version"]);
     TEST_ASSERT_EQUAL_STRING("", doc["master_ota"]["error"]);
     TEST_ASSERT_EQUAL_STRING("10.0.1.15", doc["ip"]);
+}
+
+inline void test_master_hmac_known_vector() {
+    const uint8_t key[] = {'k', 'e', 'y'};
+    const char data[] = "The quick brown fox jumps over the lazy dog";
+    char hex[65];
+    sf::hmacSha256Hex(key, sizeof(key),
+                      reinterpret_cast<const uint8_t*>(data), strlen(data), hex);
+    TEST_ASSERT_EQUAL_STRING(
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+        hex);
+}
+
+inline void test_master_auth_message_is_stable() {
+    const uint8_t key[] = "0123456789abcdef0123456789abcdef";
+    const String message = masterOtaAuthMessage(
+        "0123456789abcdef0123456789abcdef", "1.3.0.0", 1234,
+        std::string(64, '0').c_str());
+    TEST_ASSERT_EQUAL_STRING(
+        "sf-master-ota-v3\n0123456789abcdef0123456789abcdef\n1.3.0.0\n1234\n"
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        message.c_str());
+
+    char hex[65];
+    sf::hmacSha256Hex(key, sizeof(key) - 1,
+                      reinterpret_cast<const uint8_t*>(message.c_str()),
+                      (size_t)message.length(), hex);
+    TEST_ASSERT_EQUAL_STRING(
+        "d96c08e0b0a76e54fe626db04e7527d879a0142249ed4025c18eaa6f8514208f",
+        hex);
+}
+
+inline void test_master_version_compare_rejects_rollback() {
+    uint32_t parts[4] = {};
+    TEST_ASSERT_TRUE(parseMasterVersion("1.3.0.0", parts));
+    TEST_ASSERT_EQUAL_UINT(1, parts[0]);
+    TEST_ASSERT_EQUAL_UINT(3, parts[1]);
+    TEST_ASSERT_FALSE(parseMasterVersion("1.3.0", parts));
+    TEST_ASSERT_FALSE(parseMasterVersion("v1.3.0.0", parts));
+    TEST_ASSERT_TRUE(compareMasterVersions("1.2.9.9", "1.3.0.0") < 0);
+    TEST_ASSERT_TRUE(compareMasterVersions("1.3.0.1", "1.3.0.0") > 0);
+    TEST_ASSERT_EQUAL_INT(0, compareMasterVersions("1.3.0.0", "1.3.0.0"));
+}
+
+inline void test_master_begin_without_authorization_does_not_touch_slot() {
+    MasterFirmwareSession session;
+    FakeUpdater updater;
+    FakeAuthorizer authorizer;
+    configured(session, updater);
+    session.setAuthorizer(&authorizer);
+    authorizer.accept = false;
+
+    const auto image = sampleImage(32);
+    JsonDocument doc = beginCommand("1.3.0.0", sha256Hex(image).c_str(),
+                                    image.size());
+    session.handleAction(doc.as<JsonObject>());
+
+    TEST_ASSERT_EQUAL_STRING("authorization denied", session.error());
+    TEST_ASSERT_EQUAL_STRING("idle", session.stateString());
+    TEST_ASSERT_EQUAL_UINT(0, updater.beginCalls);
+    TEST_ASSERT_EQUAL_UINT(1, authorizer.calls);
+    TEST_ASSERT_EQUAL_STRING("0123456789abcdef0123456789abcdef",
+                             session.challenge());
+    TEST_ASSERT_FALSE(session.paired());
+}
+
+inline void test_master_authorized_begin_applies_and_records_version() {
+    rebootCalls = 0;
+    MasterFirmwareSession session;
+    FakeUpdater updater;
+    FakeAuthorizer authorizer;
+    configured(session, updater);
+    session.setAuthorizer(&authorizer);
+
+    const auto image = sampleImage(64);
+    JsonDocument doc = beginCommand("1.4.0.0", sha256Hex(image).c_str(),
+                                    image.size());
+    session.handleAction(doc.as<JsonObject>());
+    TEST_ASSERT_EQUAL_STRING("collecting", session.stateString());
+    TEST_ASSERT_EQUAL_UINT(1, updater.beginCalls);
+
+    TEST_ASSERT_TRUE(session.appendChunk(base64Encode(image).c_str()));
+    TEST_ASSERT_TRUE(session.apply());
+    TEST_ASSERT_EQUAL_STRING("1.4.0.0", authorizer.acceptedVersion.c_str());
+    TEST_ASSERT_EQUAL_STRING("0123456789abcdef0123456789abcdef",
+                             session.challenge());
+    TEST_ASSERT_TRUE(session.paired());
+    TEST_ASSERT_EQUAL_INT(1, rebootCalls);
+}
+
+inline void test_master_status_payload_carries_pairing_fields() {
+    JsonDocument doc;
+    MasterFirmwareStatusSnapshot status;
+    status.challenge = "abcdef0123456789abcdef0123456789";
+    status.paired = true;
+
+    applyMasterFirmwareStatus(doc.to<JsonObject>(), status);
+
+    TEST_ASSERT_EQUAL_STRING("abcdef0123456789abcdef0123456789",
+                             doc["master_ota"]["challenge"]);
+    TEST_ASSERT_TRUE(doc["master_ota"]["paired"].as<bool>());
 }

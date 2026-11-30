@@ -31,6 +31,14 @@ void MasterFirmwareSession::handleAction(JsonObject command) {
     const char* action = command["action"] | "";
 
     if (strcmp(action, "begin") == 0) {
+        if (authorizer_ != nullptr) {
+            String authError;
+            if (!authorizer_->authorizeBegin(command, authError)) {
+                reject(authError.length() > 0 ? authError
+                                              : "master firmware begin is not authorized");
+                return;
+            }
+        }
         const long long size = command["size"] | -1;
         beginImage(String(command["version"] | ""),
                    String(command["sha256"] | ""),
@@ -232,6 +240,9 @@ bool MasterFirmwareSession::apply() {
         fail(String("master firmware commit failed: ") + updater_->error());
         updater_->abort();
         return false;
+    }
+    if (authorizer_ != nullptr) {
+        authorizer_->recordAcceptedVersion(targetVersion_.c_str());
     }
 
     state_ = State::Rebooting;

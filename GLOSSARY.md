@@ -53,5 +53,13 @@ One image-assembly and bootloader exchange for a **Slave Module**, including boo
 _Avoid_: OTA flasher, updater
 
 **Master Firmware Session**:
-One self-update of the master application. It streams a **Firmware Image** into the inactive OTA slot, verifies its SHA-256 before the boot marker is armed, and publishes its own progress in the **Status Payload**.
+One self-update of the master application. It streams a **Firmware Image** into the inactive OTA slot, verifies its SHA-256 before the boot marker is armed, and publishes its own progress in the **Status Payload**. It accepts a `begin` command only when the sender proves possession of the **Pairing Key**.
 _Avoid_: master updater, self-flash task
+
+**Pairing Key**:
+A 32-byte secret generated once on the master, stored in NVS and printed only on hardware USB serial. Home Assistant keeps the same secret in its integration configuration and uses it to authenticate firmware commands.
+_Avoid_: OTA token, flashing password
+
+**OTA Challenge**:
+A random value published in `master_ota.challenge` and included in the HMAC that authorizes a master firmware `begin`. It changes on every boot, so a captured command cannot be replayed later.
+_Avoid_: nonce (unless qualified as the OTA challenge)

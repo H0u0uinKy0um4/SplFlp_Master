@@ -6,19 +6,24 @@
 
 #include "ota/FirmwareUpdater.h"
 #include "ota/Sha256.h"
+#include "security/OtaAuthorization.h"
 
 // One master self-update, received on <prefix>/command/master_firmware:
 //
-//   {"action":"begin","version":"1.2.0.0","sha256":"<64 hex>","size":N}
+//   {"action":"begin","version":"1.3.0.0","sha256":"<64 hex>","size":N,
+//    "challenge":"<32 hex>","auth":"<64 hex>"}
 //   {"action":"chunk","data":"<base64>"}
 //   {"action":"flash"}
 //   {"action":"cancel"}
 //
+// `begin` is authorized with HMAC-SHA256 over the device challenge, version,
+// size and digest, using a per-device pairing key printed on USB serial at
+// first boot. No network OTA or web console is open on the running device.
 // Chunks stream straight into the inactive OTA slot. The 4 MB board has only a
 // 128 KB data partition, so a ~1.45 MB staging file cannot fit. SHA-256 is
 // checked incrementally and again by the updater before it arms the boot
 // marker; a bad image therefore never becomes bootable and the old slot keeps
-// running. ArduinoOTA on port 3232 stays available as manual recovery.
+// running.
 //
 // This module owns the guards, digest/size validation, slot writes, state and
 // status. Callers only deliver commands and supply transport hooks.
@@ -55,7 +60,17 @@ class MasterFirmwareSession {
     }
     bool collecting() const { return state_ == State::Collecting; }
 
+    // Additive status fields describing the pairing state. With no authorizer
+    // (host tests) the device is considered paired and has no challenge.
+    const char* challenge() const {
+        return authorizer_ != nullptr ? authorizer_->challenge() : "";
+    }
+    bool paired() const {
+        return authorizer_ == nullptr || authorizer_->paired();
+    }
+
     void setUpdater(FirmwareUpdater* updater) { updater_ = updater; }
+    void setAuthorizer(OtaAuthorizer* authorizer) { authorizer_ = authorizer; }
     void setPump(Hook pump) { pump_ = pump; }
     void setNotifier(Hook notifier) { notifier_ = notifier; }
     void setReboot(Hook reboot) { reboot_ = reboot; }
@@ -72,6 +87,7 @@ class MasterFirmwareSession {
 
     State state_ = State::Idle;
     FirmwareUpdater* updater_ = nullptr;
+    OtaAuthorizer* authorizer_ = nullptr;
     sf::Sha256 hasher_;
     uint8_t expectedDigest_[32] = {};
     uint8_t actualDigest_[32] = {};

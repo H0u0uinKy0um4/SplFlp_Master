@@ -9,6 +9,7 @@
 #include "ota/Esp32FirmwareUpdater.h"
 #include "ota/MasterFirmwareSession.h"
 #include "ota/ModuleFirmwareSession.h"
+#include "security/Esp32OtaAuthorizer.h"
 
 MasterControl masterControl;
 
@@ -29,7 +30,9 @@ void MasterControl::begin() {
     firmwareSession.setRecovery(
         [](uint8_t id) { moduleRuntime.recoverAfterFirmware(id); });
 
+    esp32OtaAuthorizer.begin();
     masterFirmwareSession.setUpdater(&esp32FirmwareUpdater);
+    masterFirmwareSession.setAuthorizer(&esp32OtaAuthorizer);
     // finish() only verifies the digest and arms the boot marker; re-entering
     // client.loop() from the MQTT callback is unsafe and unnecessary here.
     masterFirmwareSession.setPump(nullptr);
@@ -253,6 +256,8 @@ void MasterControl::publishStatus() {
     masterFirmware.size = masterFirmwareSession.size();
     masterFirmware.targetVersion = masterFirmwareSession.targetVersion();
     masterFirmware.error = masterFirmwareSession.error();
+    masterFirmware.challenge = masterFirmwareSession.challenge();
+    masterFirmware.paired = masterFirmwareSession.paired();
     applyMasterFirmwareStatus(doc.as<JsonObject>(), masterFirmware);
 
     doc["scanning"] = moduleRuntime.isScanning();

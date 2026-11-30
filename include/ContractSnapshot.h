@@ -44,6 +44,10 @@ struct MasterFirmwareStatusSnapshot {
     uint32_t size = 0;
     const char* targetVersion = "";
     const char* error = "";
+    // Additive pairing contract: Home Assistant signs begin with this
+    // per-boot challenge and the key entered during pairing.
+    const char* challenge = "";
+    bool paired = false;
 };
 
 MasterContractSnapshot masterContractSnapshot();

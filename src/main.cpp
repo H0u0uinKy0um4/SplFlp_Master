@@ -1,12 +1,11 @@
 #include <Arduino.h>
-#include <ArduinoOTA.h>
 #include <WebSerialConsole.h>
 #include <WiFi.h>
 #include "BusTrace.h"
 #include "ModuleRuntime.h"
 #include "Rs485Link.h"
-#include "network/OtaHandler.h"
 #include "network/WifiMqttHandler.h"
+#include "security/Esp32OtaAuthorizer.h"
 
 void setup() {
     Serial.begin(115200);
@@ -20,24 +19,27 @@ void setup() {
     // Non-blocking WiFi start: the device still boots when the router is not
     // up yet, and associates later from handleMqtt().
     beginWifi();
+    // setupMqtt() calls masterControl.begin(), which initializes NVS pairing.
     setupMqtt();
-    setupOTA();
-    WebSerial.beginWeb();
     moduleRuntime.begin();
 }
 
 void loop() {
-    ArduinoOTA.handle();
-    // Serves the console page, pumps the WebSocket and the serial bridge.
-    WebSerial.loop();
     handleMqtt();
 
-    // Manual commands from USB Serial enter the same RS485 Link as MQTT
-    // commands; no second reader competes for Serial1 bytes.
+    // USB serial is the only local control path. Network OTA and the web
+    // console are deliberately not started: firmware updates must be
+    // authorized through the paired MQTT channel.
     if (Serial.available()) {
         String line = Serial.readStringUntil('\n');
         line.trim();
-        if (line.length() > 0) rs485SendLine(line);
+        if (line.length() > 0) {
+            if (line == "!pair") {
+                esp32OtaAuthorizer.rotate();
+            } else {
+                rs485SendLine(line);
+            }
+        }
     }
 
     yield();

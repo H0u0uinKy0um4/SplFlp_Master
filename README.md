@@ -25,8 +25,11 @@ protocol here; mirror the constants and link to the source above.
 
 ```bash
 pio run                 # build
-pio run -t upload       # flash the ESP32
+pio run -t upload       # flash the ESP32 over USB
 ```
+
+Network OTA and the web console are intentionally disabled. The first flash is
+over USB; later updates are authorized through Home Assistant after pairing.
 
 Module Runtime can be tested on the host without hardware. The `native`
 environment compiles only `ModuleRuntime.cpp` and `ContractSnapshot.cpp`
@@ -34,40 +37,33 @@ against a fake `LinkAdapter` and a fixed clock; no wire, payload or version
 behaviour is simulated there.
 
 ```bash
-pio test -e native      # 25 Unity tests
+pio test -e native      # 32 Unity tests
 ```
 
 Configuration lives in `include/secrets.h` (WiFi + MQTT) and
 `include/Config.h` (pins, timeouts, scan slice). The default MQTT prefix is
-`splitflap`. The build uses `min_spiffs.csv` so the web console and OTA stack
-fit in two 1.875 MB application slots on the 4 MB flash.
+`splitflap`. The build uses `min_spiffs.csv` to keep two 1.875 MB application
+slots on the 4 MB flash.
 
-## Web console
+## Serial console
 
-The browser console is not part of this repository any more: it is the
-`WebSerialConsole` library, which serves the page, bridges the USB serial port
-to the WebSocket and keeps the scrollback.
+The `WebSerialConsole` library is kept only as a tagged wrapper around the USB
+serial port. The HTTP/WebSocket server is **not started**: no web console or
+mDNS advertisement is exposed. `src/BusTrace.cpp` registers output categories
+so serial lines stay labelled:
 
-```ini
-lib_deps =
-    https://github.com/H0u0uinKy0um4/WebSerialConsole.git#v1.1.2
-```
-
-The console is reachable at **http://splitflap.local/** (mDNS) and at the IP
-the master prints on the USB console.
-
-The library only knows two output categories (`DEBUG` and `USER`); the master
-registers its own in `src/BusTrace.cpp`, so the web UI can label and colour them:
-
-| Category | Tag | Badge | Colour | Used for |
-| --- | --- | --- | --- | --- |
-| `ha` | `H` | HA | `#c084fc` | Home Assistant (MQTT) requests |
-| `master` | `M` | MST | `#fbbf24` | Commands the master puts on the bus |
-| `slave` | `S` | SLV | `#34d399` | Answers the slave modules send back |
+| Category | Tag | Badge | Used for |
+| --- | --- | --- | --- |
+| `ha` | `H` | HA | Home Assistant (MQTT) requests |
+| `master` | `M` | MST | Commands the master puts on the bus |
+| `slave` | `S` | SLV | Answers the slave modules send back |
 
 ```cpp
-busTraceLine(BusSource::Master, "m1s");  // shown as an MST line in the browser
+busTraceLine(BusSource::Master, "m1s");  // tagged MST line on USB serial
 ```
+
+Send `!pair` on USB serial to rotate the pairing key. Every other serial line
+is sent to the RS485 bus.
 
 ## MQTT contract
 
@@ -89,19 +85,21 @@ busTraceLine(BusSource::Master, "m1s");  // shown as an MST line in the browser
 {
   "state": "online",
   "text": "HELLO",
-  "version": "1.2.0.0",
+  "version": "1.3.0.0",
   "bus_compat": 1,
-  "mqtt_compat": 2,
-  "compat": 2,
+  "mqtt_compat": 3,
+  "compat": 3,
   "ip": "10.0.1.15",
   "master_ota": {
     "state": "idle",
     "progress": 0,
     "received": 0,
     "size": 0,
-    "version": "1.2.0.0",
+    "version": "1.3.0.0",
     "target_version": "",
-    "error": ""
+    "error": "",
+    "challenge": "0123456789abcdef0123456789abcdef",
+    "paired": true
   },
   "scanning": false,
   "modules_count": 3,
@@ -139,39 +137,48 @@ Per-module `fw_version`/`fw_bus_compat` come from the slave's `m<id>s` reply;
 `fw_bus_compatible` is omitted when the module does not report a version, and
 `fw_compat`/`fw_compatible` remain aliases for the bus values. During a
 flash session `ota` carries `state`, `module`, `progress`, `error` and the
-module's `bootloader_version`. `ip` is additive and exists for ArduinoOTA
-recovery. `master_ota` is always present for the master's own self-update; its
-states are `idle`, `collecting`, `applying`, `rebooting`, `done`, `failed` and
-`cancelled`. `version` is the running master, `target_version` the image being
-collected.
+module's `bootloader_version`. `ip` is additive diagnostic data. `master_ota`
+is always present for the master's own self-update; its states are `idle`,
+`collecting`, `applying`, `rebooting`, `done`, `failed` and `cancelled`.
+`version` is the running master, `target_version` the image being collected,
+`challenge` the current HMAC challenge and `paired` the pairing state.
 
-## Master self-update
+## Master self-update (paired)
 
-The master flashes its own application through the same retained status flow:
+Only Home Assistant with the pairing secret can flash the master:
 
-1. `{"action":"begin","version":"...","sha256":"<64 hex>","size":N}` validates
-   the target and reserves the inactive OTA slot.
-2. `{"action":"chunk","data":"<base64>"}` decodes straight into that slot while
+1. First USB boot generates a 32-byte pairing key and prints it on the hardware
+   serial monitor as `[Pairing] secret: <64 hex>`. Enter it once in the
+   SplitFlap OS integration. `!pair` on USB serial rotates the key.
+2. The master publishes a fresh `master_ota.challenge` in its retained status.
+   Home Assistant signs `begin` as
+   `HMAC-SHA256(key, "sf-master-ota-v3\n" + challenge + "\n" + version +
+   "\n" + size + "\n" + sha256)`. An invalid or replayed signature is rejected
+   before any slot is reserved. Older firmware versions are refused.
+3. `{"action":"begin","version":"...","sha256":"<64 hex>","size":N,
+   "challenge":"<32 hex>","auth":"<64 hex>"}` reserves the inactive OTA slot.
+4. `{"action":"chunk","data":"<base64>"}` decodes straight into that slot while
    hashing incrementally. No staging file is used: the 4 MB board has only a
    128 KB data partition. See `docs/adr/0001-master-ota-streaming.md`.
-3. `{"action":"flash"}` verifies the digest and arms the boot marker only after
+5. `{"action":"flash"}` verifies the digest and arms the boot marker only after
    the whole image passes; `{"action":"cancel"}` discards a partial collection.
    The device reboots on success.
 
 A size/digest mismatch or a cancelled image never becomes bootable. Display,
 scan, update and calibrate are refused only while `flash` is applying, not while
-chunks are being collected. A bad first boot rolls back automatically. Manual
-recovery stays ArduinoOTA on port 3232 (`SplFlp_Master`, `OTA_PASSWORD`).
+chunks are being collected. A bad first boot rolls back automatically. There is
+no network recovery path: use USB flashing if the device stops answering MQTT.
+See `docs/adr/0002-paired-master-ota.md`.
 
 To publish the matching release assets:
 
 ```bash
 pio run -e esp32-c3-devkitm-1
 python3 scripts/make-release-assets.py
-gh release create mqtt-compat-2 \
+gh release create mqtt-compat-3 \
   .pio/build/esp32-c3-devkitm-1/firmware.bin \
   .pio/build/esp32-c3-devkitm-1/firmware.json \
-  --title "MQTT compat 2" --notes "Master app for the coordinated MQTT compat 2 release"
+  --title "MQTT compat 3" --notes "Paired and HMAC-authorized master app"
 ```
 
 `firmware.json` carries `kind: "master-app"`, `schema`, `version`,
@@ -212,10 +219,9 @@ slots, then OTA works normally.
   0x10000 .pio/build/esp32-c3-devkitm-1/firmware.bin
 ```
 
-OTA of this image takes about two minutes. Do not interrupt it, and avoid
-keeping a browser console WebSocket open during the transfer: progress logging
-and a flaky Wi-Fi link can both turn a partial transfer into
-`OTA Error[3]: Firmware receive failed`.
+A paired OTA of this image takes about two minutes. Do not interrupt it; a
+flaky Wi-Fi link can turn a partial transfer into a `failed` `master_ota` state
+with an `error` string in the retained status payload.
 
 ## Version
 
@@ -223,9 +229,9 @@ and a flaky Wi-Fi link can both turn a partial transfer into
 
 ```c
 #define MASTER_BUS_COMPAT 1         // shared with the slave (slave <-> master)
-#define MASTER_MQTT_COMPAT 2        // shared with Home Assistant (MQTT JSON)
-#define MASTER_RELEASE "0.0"        // reset for the MQTT compat 2 generation
-#define MASTER_VERSION "1.2.0.0"    // <bus>.<mqtt>.<release>
+#define MASTER_MQTT_COMPAT 3        // shared with Home Assistant (MQTT JSON)
+#define MASTER_RELEASE "0.0"        // reset for the MQTT compat 3 generation
+#define MASTER_VERSION "1.3.0.0"    // <bus>.<mqtt>.<release>
 #define OTA_PROTOCOL_VERSION 1      // bootloader framing generation
 ```
 
@@ -233,7 +239,7 @@ The master carries both compatibility domains because it bridges them. A
 compatibility mismatch is visible, not fatal: display traffic keeps working,
 HA warns, and only the OTA path is strict because it writes irreversible state.
 The OTA protocol generation is a third, independent number; it changes only
-with the bootloader framing or boot policy. The `mqtt-compat-2` tag coordinates
+with the bootloader framing or boot policy. The `mqtt-compat-3` tag coordinates
 this repository with the slave and Home Assistant releases. See the slave's
 `docs/VERSIONING.md` for the bump procedure.
 
@@ -253,7 +259,9 @@ this repository with the slave and Home Assistant releases. See the slave's
 | `src/ota/MasterFirmwareSession.cpp` | Master self-update state machine, streaming and verification |
 | `src/ota/Esp32FirmwareUpdater.cpp` | ESP32 `Update` adapter for the inactive OTA slot |
 | `src/ota/Sha256.cpp` | Dependency-free incremental SHA-256 shared with host tests |
-| `src/network/OtaHandler.cpp` | ESP32 ArduinoOTA adapter |
+| `src/security/Esp32OtaAuthorizer.cpp` | NVS pairing key, challenge, HMAC and anti-rollback |
+| `src/security/HmacSha256.cpp` | Portable HMAC-SHA256 shared with host tests |
+| `src/security/OtaAuthorization.cpp` | Canonical auth message and version comparison |
 | `scripts/make-release-assets.py` | Build `firmware.json` from `Version.h` and `firmware.bin` |
 | `include/Config.h` | Pins, bus timing, scan limits |
 | `include/Version.h` | Compatibility/release constants |
