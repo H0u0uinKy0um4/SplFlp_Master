@@ -43,12 +43,128 @@ pio test -e native      # 32 Unity tests
 
 Configuration lives in `include/secrets.h` (WiFi + MQTT TLS) and
 `include/Config.h` (pins, timeouts, scan slice). Copy
-`include/secrets.example.h` to get started. MQTT is certificate-verified TLS on
-port 8883 by default; `MQTT_CA_CERT` must contain the broker CA and `MQTT_HOST`
-must match its certificate. With no CA the firmware fails closed — there is no
-plaintext downgrade unless `SPLFLAP_MQTT_TLS=0` is set explicitly. The default
-MQTT prefix is `splitflap`. The build uses `min_spiffs.csv` to keep two 1.875 MB
-application slots on the 4 MB flash.
+`include/secrets.example.h` to get started. A flashed device can also be
+provisioned at runtime from the serial console — see **First-run setup** below —
+so a prebuilt image is not tied to one WiFi network or Home Assistant host.
+Values saved at runtime are stored in NVS and take precedence over `secrets.h`;
+they are not encrypted.
+
+MQTT is certificate-verified TLS on port 8883 by default. The CA comes from
+`MQTT_CA_CERT` or, after `cert serve` succeeds, from the device-generated CA
+stored in NVS; `MQTT_HOST` must match the broker certificate. With no CA the
+firmware fails closed — there is no plaintext downgrade unless
+`SPLFLAP_MQTT_TLS=0` is set explicitly. The default MQTT prefix is `splitflap`.
+The build uses `min_spiffs.csv` to keep two 1.875 MB application slots on the
+4 MB flash.
+
+### MQTT TLS troubleshooting
+
+PubSubClient `rc=-2` means the transport never opened. Two things must both be
+in place:
+
+- The broker listens for TLS on `MQTT_PORT` (Mosquitto: `listener 8883`,
+  `cafile`, `certfile`, `keyfile`). Check it from a workstation with
+  `openssl s_client -connect <host>:8883 -servername <host>`.
+- `MQTT_CA_CERT` contains the CA that signed the broker certificate. When it is
+  empty the ESP32 core refuses to open the TLS socket before any TCP connect,
+  so the log reports `MQTT_CA_CERT is empty; TLS never starts`.
+
+The broker certificate must cover `MQTT_HOST`: either use a DNS name in
+`MQTT_HOST`, or put an `IP:<address>` subjectAltName in the certificate when
+connecting by address.
+
+### First-run setup
+
+Type `setup` at the USB serial prompt and answer the questions:
+
+```text
+setup
+  WiFi SSID
+  WiFi password          (hidden)
+  Home Assistant address [homeassistant.local]
+  MQTT port              [8883]
+  MQTT user
+  MQTT password          (hidden)
+```
+
+Provisioning is USB-only: close the browser console before running `setup`. The
+wizard refuses to start, and cancels immediately, if a browser client is
+connected. Password prompts pause console echo and print asterisks only to the
+USB port, so the secret is not stored in scrollback. Set `monitor_echo = no` in
+any other serial terminal you use; otherwise the terminal program itself may
+echo what you type before the device can hide it. The firmware echoes all
+non-secret input, so disabling local echo does not make prompts invisible.
+
+For values that already have a stored or `secrets.h` value, press Enter to keep
+it. At a password/user prompt, `-` keeps the current value and an empty answer
+clears it. `Ctrl+C` or `cancel` aborts without saving.
+
+```text
+setup                 guided provisioning
+setup show            show settings with passwords masked
+setup reset           forget stored values and fall back to secrets.h
+```
+
+The wizard validates every field before writing to NVS and then reconnects with
+the new settings. The console stays reachable over WiFi, so a wrong address or
+credential can always be corrected with `setup` or `mqtt reset`.
+
+### Device-generated broker certificate
+
+The device owns a private ECDSA P-256 CA. The companion HAOS add-on generates
+the Mosquitto private key locally, sends a CSR to the device, and the device
+signs it once:
+
+```text
+cert serve        open a one-time signing window (10 minutes)
+cert status       show CA fingerprint, key state and token expiry
+cert show         print the public CA certificate
+cert stop         close the window early
+cert reset        wipe the CA and start over
+```
+
+`cert serve` prints the device URL and a token. The broker certificate SAN must
+include the configured MQTT host. After one successful signing the token is
+consumed and the **CA private key is wiped**; only the public CA certificate is
+kept on the device so TLS can verify the broker. To sign again, run
+`cert reset` and reinstall the certificate in HAOS. If a window expires or is
+stopped before a successful signing, just run `cert serve` again.
+
+Clock accuracy matters: certificate dates are checked by mbedTLS. The firmware
+waits for SNTP before signing or connecting with TLS. On a LAN without internet:
+
+```text
+time              show clock and NTP server
+time set <epoch>  set the clock manually
+ntp <server>      change the NTP server
+```
+
+The signing API and the HAOS add-on contract are documented in
+`docs/cert-signing-api.md`; the trust-boundary decision is in
+`docs/adr/0006-one-time-csr-provisioning.md`. Firmware issue:
+[H0u0uinKy0um4/SplFlp_Master#4](https://github.com/H0u0uinKy0um4/SplFlp_Master/issues/4);
+add-on handoff:
+[H0u0uinKy0um4/hassio-addons#1](https://github.com/H0u0uinKy0um4/hassio-addons/issues/1).
+
+### Provisioning the broker address
+
+`MQTT_HOST`/`MQTT_PORT` in `secrets.h` are only defaults. The broker endpoint
+can be replaced at runtime from the USB serial prompt or the browser console
+(both feed the same command path) and is stored in NVS, so one image is not
+tied to a single Home Assistant host:
+
+```text
+mqtt                      show the endpoint in use
+mqtt 10.0.1.46            keep the current port
+mqtt 10.0.1.46 8883       set host and port
+mqtt homeassistant.local  resolve by DNS/mDNS
+mqtt reset                fall back to secrets.h
+```
+
+The host may be an IPv4 address or a DNS/mDNS name. The console stays reachable
+over WiFi even when the broker address is wrong, so `mqtt reset` is the recovery
+path. Because the browser console is unauthenticated, anyone on the LAN can
+also change this setting; firmware writes remain protected by the pairing HMAC.
 
 ## Web serial console
 
@@ -59,7 +175,9 @@ WebSocket servers are started in `setup()`.
 
 The browser console is a debug tool, not an authenticated control surface:
 anyone on the LAN can read the logs, type commands that reach the RS485 bus, or
-use the built-in `restart` command. Keep it on a trusted network.
+use the built-in `restart` command. The `setup` wizard is the exception: it
+refuses browser clients and runs only over USB. Keep the console on a trusted
+network.
 
 `src/BusTrace.cpp` registers output categories so serial lines stay labelled:
 
@@ -279,6 +397,13 @@ this repository with the slave and Home Assistant releases. See the slave's
 | `src/ContractSnapshot.cpp` | Version composition, state reply parsing and legacy aliases |
 | `src/MasterControl.cpp` | MQTT command interpretation, bus effects and Status Payload |
 | `src/network/WifiMqttHandler.cpp` | WiFi and certificate-verified MQTT TLS transport, discovery |
+| `src/cert/CertAuthority.cpp` | Device CA generation, CSR signing, SAN validation and key wipe |
+| `src/cert/CertServer.cpp` | Short-lived one-time CSR signing endpoint on port 81 |
+| `src/console/CertCommands.cpp` | `cert`, `time` and `ntp` console commands |
+| `src/time/TimeSync.cpp` | SNTP clock gate and manual clock fallback |
+| `src/device/DeviceConfig.cpp` | NVS WiFi/MQTT credentials, CA certificate and `secrets.h` fallback |
+| `src/console/SetupWizard.cpp` | Interactive `setup` wizard with hidden password input |
+| `src/network/MqttServerConfig.cpp` | NVS broker endpoint with `secrets.h` fallback |
 | `src/ModuleFirmwareSession.cpp` | Slave Module image assembly, bootloader session, recovery |
 | `src/ota/MasterFirmwareSession.cpp` | Master self-update state machine, streaming and verification |
 | `src/ota/Esp32FirmwareUpdater.cpp` | ESP32 `Update` adapter for the inactive OTA slot |

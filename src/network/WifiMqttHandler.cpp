@@ -3,12 +3,14 @@
 #include <ArduinoJson.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
-#include <cstdlib>
 #include <cstring>
 #include "BusTrace.h"
 #include "MasterControl.h"
 #include "Version.h"
+#include "device/DeviceConfig.h"
+#include "network/MqttServerConfig.h"
 #include "secrets.h"
+#include "time/TimeSync.h"
 
 #ifndef SPLFLAP_MQTT_TLS
 #define SPLFLAP_MQTT_TLS 1
@@ -22,13 +24,14 @@
 
 namespace {
 
-const char* wifiSsid = WIFI_SSID;
-const char* wifiPassword = WIFI_PASSWORD;
-const char* mqttPassword = MQTT_PASSWORD;
-const char* mqttHost = MQTT_HOST;
-const char* mqttUser = MQTT_USER;
-const int configuredMqttPort = atoi(MQTT_PORT);
-const int mqttPort = configuredMqttPort > 0 ? configuredMqttPort : 8883;
+// Loaded from DeviceConfig so the provisioning wizard can change credentials
+// without a rebuild. Keep them as stable String objects: WiFi.begin() and
+// PubSubClient::connect() only borrow the c_str() pointers for the call.
+String wifiSsid;
+String wifiPassword;
+String mqttUser;
+String mqttPassword;
+String runtimeCaPem;
 const char* const MQTT_CLIENT_ID = "SplitFlapMaster";
 
 #if SPLFLAP_MQTT_TLS
@@ -131,7 +134,7 @@ void beginWifiImpl() {
     WiFi.setSleep(false);
     WiFi.mode(WIFI_STA);
     WiFi.setTxPower(WIFI_POWER_8_5dBm);
-    WiFi.begin(wifiSsid, wifiPassword);
+    WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
 }
 
 bool ensureWifi() {
@@ -157,7 +160,7 @@ bool ensureWifi() {
     wifiRetryMs = now == 0 ? 1 : now;
     Serial.println("WiFi connection lost, restarting association attempt");
     WiFi.disconnect();
-    WiFi.begin(wifiSsid, wifiPassword);
+    WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
     return false;
 }
 
@@ -167,19 +170,45 @@ bool ensureMqtt() {
         return true;
     }
 
+#if SPLFLAP_MQTT_TLS
+    // mbedTLS checks certificate validity dates. Without a usable clock even a
+    // freshly signed certificate looks "not yet valid" and fails as rc=-2.
+    static unsigned long clockLogMs = 0;
+    if (!timeSync::synced()) {
+        if (clockLogMs == 0 || millis() - clockLogMs >= 30000UL) {
+            Serial.println("[TLS] waiting for NTP before connecting");
+            clockLogMs = millis();
+        }
+        return false;
+    }
+#endif
+
     const unsigned long now = millis();
     if (mqttRetryMs != 0 && now - mqttRetryMs < MQTT_RETRY_INTERVAL_MS) {
         return false;
     }
     mqttRetryMs = now == 0 ? 1 : now;
 
-    Serial.print("Attempting MQTT connection...");
+    Serial.printf("Attempting MQTT connection to %s:%u...",
+                  mqttServerConfig::host(), mqttServerConfig::port());
     const String offlineWill = offlineWillPayload();
-    if (!client.connect(MQTT_CLIENT_ID, mqttUser, mqttPassword,
+    if (!client.connect(MQTT_CLIENT_ID, mqttUser.c_str(), mqttPassword.c_str(),
                         masterTopics::STATUS, 1, true,
                         offlineWill.c_str())) {
-        Serial.printf("failed, rc=%d (retrying in %lus)\n", client.state(),
-                      MQTT_RETRY_INTERVAL_MS / 1000UL);
+        Serial.printf("failed, rc=%d", client.state());
+#if SPLFLAP_MQTT_TLS
+        // A bare rc=-2 covers both a refused socket and a TLS setup error.
+        // With no CA the core refuses to open the socket at all, so call that
+        // out instead of leaving the operator to guess.
+        if (runtimeCaPem.length() == 0) {
+            Serial.print(" (no CA certificate; TLS never starts)");
+        } else {
+            char tlsError[96] = {0};
+            const int tlsCode = wifiClient.lastError(tlsError, sizeof(tlsError));
+            Serial.printf(" tls=%d (%s)", tlsCode, tlsError);
+        }
+#endif
+        Serial.printf(" retrying in %lus\n", MQTT_RETRY_INTERVAL_MS / 1000UL);
         return false;
     }
     Serial.println("connected!");
@@ -211,25 +240,63 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
 }  // namespace
 
+#if SPLFLAP_MQTT_TLS
+void applyCaCert() {
+    runtimeCaPem = deviceConfig::hasCaCert() ? deviceConfig::caCertPem()
+                                            : String(MQTT_CA_CERT);
+    if (runtimeCaPem.length() == 0) {
+        Serial.println(
+            "MQTT TLS is enabled but no CA is available; run 'cert serve' in "
+            "the console");
+    } else {
+        wifiClient.setCACert(runtimeCaPem.c_str());
+    }
+}
+#endif
+
+void reloadDeviceConfig() {
+    wifiSsid = deviceConfig::wifiSsid();
+    wifiPassword = deviceConfig::wifiPassword();
+    mqttUser = deviceConfig::mqttUser();
+    mqttPassword = deviceConfig::mqttPassword();
+#if SPLFLAP_MQTT_TLS
+    applyCaCert();
+#endif
+
+    // Reassociate with the new settings and drop any session authenticated
+    // with the old credentials. Both transports retry from their loop()s.
+    WiFi.disconnect();
+    beginWifiImpl();
+    if (client.connected()) client.disconnect();
+    mqttRetryMs = 0;
+}
+
+void applyMqttTlsConfig() {
+#if SPLFLAP_MQTT_TLS
+    applyCaCert();
+    if (client.connected()) client.disconnect();
+    mqttRetryMs = 0;
+#endif
+}
+
 void beginWifi() {
+    wifiSsid = deviceConfig::wifiSsid();
+    wifiPassword = deviceConfig::wifiPassword();
     beginWifiImpl();
 }
 
 void setupMqtt() {
+    mqttUser = deviceConfig::mqttUser();
+    mqttPassword = deviceConfig::mqttPassword();
 #if SPLFLAP_MQTT_TLS
-    if (strlen(MQTT_CA_CERT) == 0) {
-        Serial.println(
-            "MQTT TLS is enabled but MQTT_CA_CERT is empty; set the broker CA "
-            "in secrets.h");
-    } else {
-        wifiClient.setCACert(MQTT_CA_CERT);
-    }
+    applyCaCert();
     Serial.println("MQTT transport: certificate-verified TLS");
 #else
     Serial.println("MQTT transport: plaintext (SPLFLAP_MQTT_TLS=0)");
 #endif
+    mqttServerConfig::begin();
     client.setBufferSize(static_cast<uint16_t>(mqttBufferSize));
-    client.setServer(mqttHost, mqttPort);
+    client.setServer(mqttServerConfig::host(), mqttServerConfig::port());
     client.setCallback(mqttCallback);
 
     masterControl.setPublisher(publishMqtt);
@@ -239,6 +306,21 @@ void setupMqtt() {
     // Command handling stays inside the callback, but status publishes are
     // deferred until client.loop() returns (MasterControl::beginCommand/endCommand).
     Serial.println("setUp Mqtt");
+}
+
+bool setMqttServer(const String& host, uint16_t port) {
+    if (!mqttServerConfig::set(host, port)) return false;
+    if (client.connected()) client.disconnect();
+    client.setServer(mqttServerConfig::host(), mqttServerConfig::port());
+    mqttRetryMs = 0;
+    return true;
+}
+
+void resetMqttServer() {
+    mqttServerConfig::clear();
+    if (client.connected()) client.disconnect();
+    client.setServer(mqttServerConfig::host(), mqttServerConfig::port());
+    mqttRetryMs = 0;
 }
 
 void handleMqtt() {
