@@ -1,6 +1,6 @@
 # ADR-0006: Sign broker certificates with a one-time device CA
 
-Status: Accepted (2026-12-01)
+Status: Superseded by ADR-0007 (2026-12-02)
 
 ## Context
 

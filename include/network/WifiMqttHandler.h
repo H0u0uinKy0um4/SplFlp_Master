@@ -16,6 +16,6 @@ void resetMqttServer();
 // reconnect with them.
 void reloadDeviceConfig();
 
-// Apply a newly installed CA without dropping the WiFi/HTTP connection used by
-// the provisioning helper.
+// Apply a newly stored or removed CA to the TLS client without dropping WiFi.
+// MQTT is disconnected so it reconnects with the new trust anchor.
 void applyMqttTlsConfig();

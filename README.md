@@ -50,10 +50,10 @@ Values saved at runtime are stored in NVS and take precedence over `secrets.h`;
 they are not encrypted.
 
 MQTT is certificate-verified TLS on port 8883 by default. The CA comes from
-`MQTT_CA_CERT` or, after `cert serve` succeeds, from the device-generated CA
-stored in NVS; `MQTT_HOST` must match the broker certificate. With no CA the
-firmware fails closed — there is no plaintext downgrade unless
-`SPLFLAP_MQTT_TLS=0` is set explicitly. The default MQTT prefix is `splitflap`.
+`MQTT_CA_CERT` or from the public CA certificate stored by `ca set`; `MQTT_HOST`
+must match the broker certificate. With no CA the firmware fails closed — there
+is no plaintext downgrade unless `SPLFLAP_MQTT_TLS=0` is set explicitly. The
+default MQTT prefix is `splitflap`.
 The build uses `min_spiffs.csv` to keep two 1.875 MB application slots on the
 4 MB flash.
 
@@ -65,9 +65,10 @@ in place:
 - The broker listens for TLS on `MQTT_PORT` (Mosquitto: `listener 8883`,
   `cafile`, `certfile`, `keyfile`). Check it from a workstation with
   `openssl s_client -connect <host>:8883 -servername <host>`.
-- `MQTT_CA_CERT` contains the CA that signed the broker certificate. When it is
-  empty the ESP32 core refuses to open the TLS socket before any TCP connect,
-  so the log reports `MQTT_CA_CERT is empty; TLS never starts`.
+- A CA is available: either `MQTT_CA_CERT` from `secrets.h` or a public CA
+  stored with `ca set`. With neither, the ESP32 core refuses to open the TLS
+  socket before any TCP connect and the log reports `no CA certificate; TLS
+  never starts`.
 
 The broker certificate must cover `MQTT_HOST`: either use a DNS name in
 `MQTT_HOST`, or put an `IP:<address>` subjectAltName in the certificate when
@@ -109,39 +110,37 @@ The wizard validates every field before writing to NVS and then reconnects with
 the new settings. The console stays reachable over WiFi, so a wrong address or
 credential can always be corrected with `setup` or `mqtt reset`.
 
-### Device-generated broker certificate
+### Shared CA from the HAOS add-on
 
-The device owns a private ECDSA P-256 CA. The companion HAOS add-on generates
-the Mosquitto private key locally, sends a CSR to the device, and the device
-signs it once:
-
-```text
-cert serve        open a one-time signing window (10 minutes)
-cert status       show CA fingerprint, key state and token expiry
-cert show         print the public CA certificate
-cert stop         close the window early
-cert reset        wipe the CA and start over
-```
-
-`cert serve` prints the device URL and a token. The broker certificate SAN must
-include the configured MQTT host. After one successful signing the token is
-consumed and the **CA private key is wiped**; only the public CA certificate is
-kept on the device so TLS can verify the broker. To sign again, run
-`cert reset` and reinstall the certificate in HAOS. If a window expires or is
-stopped before a successful signing, just run `cert serve` again.
-
-Clock accuracy matters: certificate dates are checked by mbedTLS. The firmware
-waits for SNTP before signing or connecting with TLS. On a LAN without internet:
+The HAOS add-on owns one ECDSA P-256 CA and the Mosquitto private key. It
+generates the broker certificate, installs it in HAOS, and shows the **public**
+CA certificate for copying to each ESP32 over USB. The device never holds a CA
+private key and never signs certificates:
 
 ```text
-time              show clock and NTP server
-time set <epoch>  set the clock manually
-ntp <server>      change the NTP server
+ca               show stored CA status
+ca set           paste the public CA PEM, end with a single '.' line
+ca show          print the stored CA certificate
+ca reset         forget the CA (MQTT then fails closed)
 ```
 
-The signing API and the HAOS add-on contract are documented in
-`docs/cert-signing-api.md`; the trust-boundary decision is in
-`docs/adr/0006-one-time-csr-provisioning.md`. Firmware issue:
+Copy the same public CA to every master. Reissuing the broker certificate in
+HAOS does not require touching the devices; rotating the CA does.
+
+Clock accuracy still matters because mbedTLS checks certificate validity dates.
+SNTP starts after WiFi connects and retries while unsynced. On a LAN without
+internet, set the clock once and it is saved in NVS:
+
+```text
+time               show clock and NTP server
+time set <epoch>   set the clock manually (persisted)
+time probe         test DNS and UDP 123 for the NTP server
+ntp <server>       change the NTP server
+```
+
+The add-on contract is documented in `docs/ca-provisioning.md`; the trust
+boundary is recorded in `docs/adr/0006-one-time-csr-provisioning.md` (superseded)
+and `docs/adr/0007-shared-ca-in-addon.md`. Firmware issue:
 [H0u0uinKy0um4/SplFlp_Master#4](https://github.com/H0u0uinKy0um4/SplFlp_Master/issues/4);
 add-on handoff:
 [H0u0uinKy0um4/hassio-addons#1](https://github.com/H0u0uinKy0um4/hassio-addons/issues/1).
@@ -397,10 +396,9 @@ this repository with the slave and Home Assistant releases. See the slave's
 | `src/ContractSnapshot.cpp` | Version composition, state reply parsing and legacy aliases |
 | `src/MasterControl.cpp` | MQTT command interpretation, bus effects and Status Payload |
 | `src/network/WifiMqttHandler.cpp` | WiFi and certificate-verified MQTT TLS transport, discovery |
-| `src/cert/CertAuthority.cpp` | Device CA generation, CSR signing, SAN validation and key wipe |
-| `src/cert/CertServer.cpp` | Short-lived one-time CSR signing endpoint on port 81 |
-| `src/console/CertCommands.cpp` | `cert`, `time` and `ntp` console commands |
-| `src/time/TimeSync.cpp` | SNTP clock gate and manual clock fallback |
+| `src/console/CaCommands.cpp` | Public CA paste, status and reset commands |
+| `src/console/TimeCommands.cpp` | `time`, `ntp` and NTP probe commands |
+| `src/time/TimeSync.cpp` | SNTP startup/retry, persisted clock and NTP probe |
 | `src/device/DeviceConfig.cpp` | NVS WiFi/MQTT credentials, CA certificate and `secrets.h` fallback |
 | `src/console/SetupWizard.cpp` | Interactive `setup` wizard with hidden password input |
 | `src/network/MqttServerConfig.cpp` | NVS broker endpoint with `secrets.h` fallback |

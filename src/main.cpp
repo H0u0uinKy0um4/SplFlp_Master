@@ -4,10 +4,9 @@
 #include "BusTrace.h"
 #include "ModuleRuntime.h"
 #include "Rs485Link.h"
-#include "cert/CertAuthority.h"
-#include "cert/CertServer.h"
-#include "console/CertCommands.h"
+#include "console/CaCommands.h"
 #include "console/SetupWizard.h"
+#include "console/TimeCommands.h"
 #include "device/DeviceConfig.h"
 #include "network/MqttServerConfig.h"
 #include "network/WifiMqttHandler.h"
@@ -84,6 +83,53 @@ bool isMqttCommand(const String& line) {
     return line == "mqtt" || line.startsWith("mqtt ");
 }
 
+const char* wifiStatusName(wl_status_t status) {
+    switch (status) {
+        case WL_IDLE_STATUS: return "idle";
+        case WL_NO_SSID_AVAIL: return "no SSID available";
+        case WL_CONNECT_FAILED: return "connect failed";
+        case WL_CONNECTION_LOST: return "connection lost";
+        case WL_DISCONNECTED: return "disconnected";
+        case WL_CONNECTED: return "connected";
+        default: return "unknown";
+    }
+}
+
+// Link diagnostics for the browser console: the association state alone does
+// not explain an unreachable console, the signal and the pairing (BSSID,
+// channel) do.
+void printWifiStatus() {
+    const wl_status_t status = WiFi.status();
+    Serial.print("[WIFI] status: ");
+    Serial.println(wifiStatusName(status));
+    if (status != WL_CONNECTED) return;
+
+    Serial.print("[WIFI] SSID: ");
+    Serial.print(WiFi.SSID());
+    Serial.print("  BSSID: ");
+    Serial.print(WiFi.BSSIDstr());
+    Serial.print("  channel: ");
+    Serial.println(WiFi.channel());
+    Serial.print("[WIFI] RSSI: ");
+    Serial.print(WiFi.RSSI());
+    Serial.print(" dBm  tx power: ");
+    Serial.print(WiFi.getTxPower());
+    Serial.print(" (0.25 dBm units)  sleep: ");
+    Serial.println(WiFi.getSleep() ? "enabled" : "disabled");
+    Serial.print("[WIFI] IP: ");
+    Serial.print(WiFi.localIP());
+    Serial.print("  gateway: ");
+    Serial.print(WiFi.gatewayIP());
+    Serial.print("  DNS: ");
+    Serial.print(WiFi.dnsIP(0));
+    Serial.print(" ");
+    Serial.println(WiFi.dnsIP(1));
+}
+
+bool isWifiCommand(const String& line) {
+    return line == "wifi" || line == "wifi status";
+}
+
 const char* masked(const String& value) {
     return value.length() > 0 ? "********" : "<none>";
 }
@@ -103,6 +149,7 @@ void printSetupStatus() {
                                                               : " (secrets.h)");
     Serial.print("[SETUP] MQTT password: ");
     Serial.println(masked(deviceConfig::mqttPassword()));
+    caCommands::printStatus();
 }
 
 void printSetupUsage() {
@@ -190,8 +237,6 @@ void setup() {
     // Runtime settings must be loaded before WiFi or MQTT reads them.
     deviceConfig::begin();
     timeSync::begin();
-    certAuthority::begin();
-    certServer::begin();
 
     rs485Begin();
 
@@ -205,9 +250,6 @@ void setup() {
     setupMqtt();
     printMqttServer();
     printSetupStatus();
-    Serial.print("[CERT] device CA: ");
-    Serial.println(certAuthority::hasCaCert() ? "present"
-                                              : "absent; run 'cert serve'");
     Serial.println("[SETUP] type 'setup' to provision this device");
     moduleRuntime.begin();
 }
@@ -215,8 +257,16 @@ void setup() {
 void loop() {
     // Serves the console page, pumps the WebSocket and bridges USB serial.
     WebSerial.loop();
-    certServer::loop();
+    // Persists the clock so a later boot without NTP still passes the TLS
+    // validity check, and logs the transition when SNTP finally locks on.
+    timeSync::loop();
     handleMqtt();
+
+    // A pasted CA PEM owns the RX path until its terminating '.' line.
+    if (caCommands::loop()) {
+        yield();
+        return;
+    }
 
     if (setupWizard::loop()) {
         yield();
@@ -231,12 +281,14 @@ void loop() {
             esp32OtaAuthorizer.printSecret();
         } else if (isSetupCommand(line)) {
             handleSetupCommand(line);
-        } else if (certCommands::isCertCommand(line)) {
-            certCommands::handleCertCommand(line);
-        } else if (certCommands::isTimeCommand(line)) {
-            certCommands::handleTimeCommand(line);
+        } else if (caCommands::isCaCommand(line)) {
+            caCommands::handleCaCommand(line);
+        } else if (timeCommands::isTimeCommand(line)) {
+            timeCommands::handleTimeCommand(line);
         } else if (isMqttCommand(line)) {
             handleMqttCommand(line);
+        } else if (isWifiCommand(line)) {
+            printWifiStatus();
         } else {
             rs485SendLine(line);
         }

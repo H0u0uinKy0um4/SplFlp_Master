@@ -1,6 +1,7 @@
 #include "network/WifiMqttHandler.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
 #include <cstring>
@@ -127,6 +128,45 @@ bool publishMqtt(const String& topic, const String& payload, bool retained) {
     return true;
 }
 
+// The console library advertises its mDNS hostname from setup(), which runs
+// before the station has an address. mDNS then runs with 0.0.0.0, so the name
+// is published without an A record and <host>.local never resolves. Publish it
+// again here once there is an address, and again if DHCP hands out a new one.
+#ifndef WEBSERIAL_MDNS_HOSTNAME
+#define WEBSERIAL_MDNS_HOSTNAME "splitflap"
+#endif
+#ifndef WEBSERIAL_HTTP_PORT
+#define WEBSERIAL_HTTP_PORT 80
+#endif
+constexpr unsigned long MDNS_RETRY_INTERVAL_MS = 10000;
+IPAddress mdnsIp;
+unsigned long mdnsRetryMs = 0;
+
+void ensureMdns() {
+    if (WiFi.status() != WL_CONNECTED) return;
+    const IPAddress ip = WiFi.localIP();
+    if (mdnsIp == ip) return;
+
+    const unsigned long now = millis();
+    if (mdnsRetryMs != 0 && now - mdnsRetryMs < MDNS_RETRY_INTERVAL_MS) {
+        return;
+    }
+    mdnsRetryMs = now == 0 ? 1 : now;
+
+    // Restart the responder so the address is registered with it; a second
+    // MDNS.begin() without end() fails with "already initialized".
+    MDNS.end();
+    if (!MDNS.begin(WEBSERIAL_MDNS_HOSTNAME)) return;
+    MDNS.addService("http", "tcp", WEBSERIAL_HTTP_PORT);
+    mdnsIp = ip;
+    mdnsRetryMs = 0;
+    Serial.print("[WIFI] mDNS: http://");
+    Serial.print(WEBSERIAL_MDNS_HOSTNAME);
+    Serial.print(".local (");
+    Serial.print(ip);
+    Serial.println(")");
+}
+
 // Start WiFi without waiting. handleMqtt() retries in the background so a
 // router that boots after the display is picked up without a reboot.
 void beginWifiImpl() {
@@ -142,13 +182,18 @@ bool ensureWifi() {
         wifiRetryMs = 0;
         if (!wifiAtFullPower) {
             wifiAtFullPower = true;
-            WiFi.setTxPower(WIFI_POWER_15dBm);
+            WiFi.setTxPower(WIFI_POWER_8_5dBm);
             Serial.print("WiFi connected! IP address: ");
             Serial.println(WiFi.localIP());
             // Additive status field: diagnostic address only (no network OTA).
             masterControl.setLocalIp(WiFi.localIP().toString());
             masterControl.publishStatus();
+            // SNTP needs a netif and DNS, so it is (re)started here rather
+            // than at boot. Doing it on every association also recovers from
+            // a router that was down at first boot.
+            timeSync::start();
         }
+        ensureMdns();
         return true;
     }
 
@@ -246,8 +291,8 @@ void applyCaCert() {
                                             : String(MQTT_CA_CERT);
     if (runtimeCaPem.length() == 0) {
         Serial.println(
-            "MQTT TLS is enabled but no CA is available; run 'cert serve' in "
-            "the console");
+            "MQTT TLS is enabled but no CA is available; paste the add-on CA "
+            "with 'ca set'");
     } else {
         wifiClient.setCACert(runtimeCaPem.c_str());
     }

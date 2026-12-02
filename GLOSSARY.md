@@ -72,10 +72,10 @@ rebuild.
 _Avoid_: server IP, MQTT address (except when naming the console command)
 
 **Device Config**:
-The WiFi credentials, MQTT credentials and **Broker Endpoint** stored in NVS by
-the `setup` wizard. Runtime values take precedence over `secrets.h`, so one
-prebuilt firmware image can be provisioned for any installation. Stored values
-are not encrypted.
+The WiFi credentials, MQTT credentials, **Broker Endpoint** and public
+**CA Certificate** stored in NVS by the `setup` and `ca set` commands. Runtime
+values take precedence over `secrets.h`, so one prebuilt firmware image can be
+provisioned for any installation. Stored values are not encrypted.
 _Avoid_: secrets (unless naming `include/secrets.h`)
 
 **Provisioning Wizard**:
@@ -85,40 +85,31 @@ console scrollback, validates every field, then saves the **Device Config** and
 reconnects.
 _Avoid_: first-run page, configuration app
 
-**Device CA**:
-A certificate authority created by the master for one provisioning attempt. Its
-public certificate is the trust anchor for the **TLS Transport** and its private
-key is used only to sign the **Broker Certificate**.
-_Avoid_: root CA, master CA
+**Shared CA**:
+The certificate authority generated and kept by the **Provisioning Helper**. Its
+public certificate is copied to every master, so all of them trust the same
+**Broker Certificate**.
+_Avoid_: device CA, per-device CA
 
-**Signing Window**:
-The short-lived, one-time period during which the master accepts a
-**Broker Certificate Request** from the **Provisioning Helper**.
-_Avoid_: cert serve session, enrollment window
-
-**Signing Token**:
-The one-time value that authorizes a single **Broker Certificate Request**
-during a **Signing Window**.
-_Avoid_: API key, password
+**CA Certificate**:
+The public certificate of the **Shared CA**, stored on the master as the trust
+anchor for the **TLS Transport**. The master never holds the CA private key.
+_Avoid_: root cert, broker CA cert
 
 **Provisioning Helper**:
-The Home Assistant add-on that holds the broker private key, requests a
-**Broker Certificate**, and installs it for the **Broker Endpoint**.
+The Home Assistant add-on that holds the **Shared CA** private key and the
+broker private key, issues the **Broker Certificate**, installs it for the
+**Broker Endpoint**, and shows the **CA Certificate** for USB copying.
 _Avoid_: HA app, TLS setup page
 
-**Broker Certificate Request**:
-A certificate signing request for the broker private key, carrying SANs that
-cover the **Broker Endpoint**.
-_Avoid_: CSR (except when naming the API field), enrollment request
-
 **Broker Certificate**:
-The certificate signed by the **Device CA** for the broker private key and
+The certificate signed by the **Shared CA** for the broker private key and
 trusted by the master's **TLS Transport**.
 _Avoid_: server cert, MQTT certificate
 
 **Valid Clock**:
 The master state where its time is recent enough to check certificate validity
-before signing the **Broker Certificate** or opening the **TLS Transport**.
+before opening the **TLS Transport**.
 _Avoid_: NTP sync (NTP is only one way to reach it)
 
 **TLS Transport**:
